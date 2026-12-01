@@ -2,6 +2,18 @@ export type DistributionMode = 'percent' | 'fixed';
 
 export type DocumentStatus = 'draft' | 'signed';
 
+export type RemainderRule = '' | 'proportional_heirs' | 'reserve_regulatory' | 'charity_goodwill';
+
+export type LegacyLifecycleStage =
+  | 'ACTIVE'
+  | 'PRESENCE_CHECK'
+  | 'WAITING_EVIDENCE'
+  | 'VERIFIED_EVENT'
+  | 'INHERITANCE_PROCESS'
+  | 'PARTIAL_COMPLETION'
+  | 'FINAL_RECONCILIATION'
+  | 'CLOSED';
+
 export interface BeneficiaryEntry {
   id: string;
   fullName: string;
@@ -11,22 +23,23 @@ export interface BeneficiaryEntry {
   roleNote: string;
   atShare: string;
   acShare: string;
+  backupFullName: string;
+  backupContact: string;
+}
+
+export interface AssetCategoryBreakdown {
+  freeAssets: number;
+  nodes: number;
+  staking: number;
+  investProjects: number;
+  restrictedAssets: number;
+  total: number;
 }
 
 export interface EricAdamAssetAnalysis {
   syncedAt: string;
-  altynToken: {
-    freeBalance: number;
-    stakingAndNodes: number;
-    activeInvestments: number;
-    total: number;
-  };
-  altynCoin: {
-    freeBalance: number;
-    stakingAndNodes: number;
-    expectedDividendsAndInvestments: number;
-    total: number;
-  };
+  altynToken: AssetCategoryBreakdown;
+  altynCoin: AssetCategoryBreakdown;
 }
 
 export interface DigitalLegacyFormState {
@@ -42,18 +55,19 @@ export interface DigitalLegacyFormState {
   ownerPhone: string;
   personalMessage: string;
 
-  // Block 2: Assets & Continuity Rules
+  // Block 2: Assets & Scope
   distributionMode: DistributionMode;
   atCustomCap: string;
   acCustomCap: string;
   includeFutureAccruals: boolean;
   preserveObligationsRule: boolean;
 
-  // Block 3: Beneficiaries (starts with 1 blank card)
+  // Block 3: Beneficiaries, Backup Beneficiaries & Remainder Rule
   beneficiaries: BeneficiaryEntry[];
-  confirmRedistributionRule: boolean;
+  remainderRule: RemainderRule;
+  confirmExceptionsRule20: boolean;
 
-  // Block 4: Activation & AI (ERIC & ADAM)
+  // Block 4: 180-Day Presence Check, ERIC/ADAM Roles & Node Mode
   ericExtraContactNote: string;
   confirmActivationRule: boolean;
 
@@ -61,6 +75,15 @@ export interface DigitalLegacyFormState {
   signatureFullName: string;
   signatureKey: string;
   confirmSmartContractAudit: boolean;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  stage: string;
+  actor: string;
+  action: string;
+  operationId?: string;
 }
 
 export interface SignedReceipt {
@@ -86,22 +109,26 @@ export function formatRussianTimestamp(date: Date = new Date()): string {
 
 export function formatDocumentCode(versionNumber: number, date: Date = new Date()): string {
   const year = date.getFullYear();
-  return `DL-${year}-001 · v${versionNumber}.0`;
+  return `DL2-${year}-001 · v${versionNumber}.0`;
 }
 
 export function createInitialEricAdamAnalysis(now: Date = new Date()): EricAdamAssetAnalysis {
   return {
     syncedAt: formatRussianTimestamp(now),
     altynToken: {
-      freeBalance: 460.0,
-      stakingAndNodes: 1200.0,
-      activeInvestments: 400.0,
+      freeAssets: 460.0,
+      nodes: 720.0,
+      staking: 480.0,
+      investProjects: 340.0,
+      restrictedAssets: 60.0,
       total: 2060.0,
     },
     altynCoin: {
-      freeBalance: 125.5,
-      stakingAndNodes: 340.0,
-      expectedDividendsAndInvestments: 184.5,
+      freeAssets: 125.5,
+      nodes: 195.0,
+      staking: 145.0,
+      investProjects: 154.5,
+      restrictedAssets: 30.0,
       total: 650.0,
     },
   };
@@ -117,6 +144,8 @@ export function createEmptyBeneficiary(): BeneficiaryEntry {
     roleNote: '',
     atShare: '',
     acShare: '',
+    backupFullName: '',
+    backupContact: '',
   };
 }
 
@@ -139,7 +168,8 @@ export function createEmptyLegacyFormState(
     includeFutureAccruals: false,
     preserveObligationsRule: false,
     beneficiaries: [createEmptyBeneficiary()],
-    confirmRedistributionRule: false,
+    remainderRule: '',
+    confirmExceptionsRule20: false,
     ericExtraContactNote: '',
     confirmActivationRule: false,
     signatureFullName: '',

@@ -25,6 +25,9 @@ import {
   Mail,
   Phone,
   Sparkles,
+  ShieldCheck,
+  Info,
+  UserPlus,
 } from 'lucide-react';
 import {
   BeneficiaryEntry,
@@ -32,6 +35,7 @@ import {
   DistributionMode,
   DocumentStatus,
   EricAdamAssetAnalysis,
+  RemainderRule,
   SignedReceipt,
   ValidationErrors,
 } from '../types/legacy';
@@ -49,6 +53,7 @@ interface DigitalLegacyFormProps {
   onResetForm: () => void;
   onSignSuccess: (receipt: SignedReceipt) => void;
   onCreateNewVersion: () => void;
+  onOpenSimulator: () => void;
   draftSavedMessage: string | null;
 }
 
@@ -77,8 +82,18 @@ function generateDemoHash(form: DigitalLegacyFormState): string {
   }
   const hex1 = (hash >>> 0).toString(16).padStart(8, '0');
   const hex2 = Math.abs(hash ^ 0x5f3759df).toString(16).padStart(8, '0');
-  return `0x${hex1}${hex2}zion7c9a`;
+  return `0x${hex1}${hex2}zion20a`;
 }
+
+function normalizePhone(val: string): string {
+  return val.replace(/[\s\-()]/g, '').toLowerCase();
+}
+
+const REMAINDER_LABELS: Record<Exclude<RemainderRule, ''>, string> = {
+  proportional_heirs: 'Распределить пропорционально между назначенными наследниками',
+  reserve_regulatory: 'Удерживать на изолированном контуре до правового урегулирования',
+  charity_goodwill: 'Направить в фонд «Добрая Воля» ZION.CITY',
+};
 
 export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
   form,
@@ -93,6 +108,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
   onResetForm,
   onSignSuccess,
   onCreateNewVersion,
+  onOpenSimulator,
   draftSavedMessage,
 }) => {
   const [activeTab, setActiveTab] = useState<SectionTab>('all');
@@ -100,6 +116,37 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
   const [showSignKey, setShowSignKey] = useState(false);
 
   const isSigned = status === 'signed' && signedReceipt !== null;
+
+  const duplicateCheck = useMemo(() => {
+    const seenZion = new Map<string, number>();
+    const seenEmail = new Map<string, number>();
+    const seenPhone = new Map<string, number>();
+    const duplicateIds = new Set<string>();
+
+    form.beneficiaries.forEach((b, index) => {
+      const z = b.zionAccountId.trim().toLowerCase();
+      const em = b.email.trim().toLowerCase();
+      const ph = normalizePhone(b.phone);
+
+      if (z) {
+        if (seenZion.has(z)) duplicateIds.add(b.id);
+        seenZion.set(z, index);
+      }
+      if (em) {
+        if (seenEmail.has(em)) duplicateIds.add(b.id);
+        seenEmail.set(em, index);
+      }
+      if (ph && ph.length >= 6) {
+        if (seenPhone.has(ph)) duplicateIds.add(b.id);
+        seenPhone.set(ph, index);
+      }
+    });
+
+    return {
+      hasDuplicates: duplicateIds.size > 0,
+      duplicateIds,
+    };
+  }, [form.beneficiaries]);
 
   const totals = useMemo(() => {
     const atTotal = form.beneficiaries.reduce((sum, b) => sum + parseNumeric(b.atShare), 0);
@@ -162,13 +209,14 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
       ),
     }));
     const errorKey = `ben_${id}_${field}`;
-    if (errors[errorKey] || errors.beneficiaries || errors[`ben_${id}_contact`]) {
+    if (errors[errorKey] || errors.beneficiaries || errors[`ben_${id}_contact`] || errors.duplicates) {
       setErrors((prev) => {
         const next = { ...prev };
         delete next[errorKey];
         delete next[`ben_${id}_contact`];
         delete next[`ben_${id}_shares`];
         delete next.beneficiaries;
+        delete next.duplicates;
         return next;
       });
     }
@@ -188,6 +236,8 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
           roleNote: '',
           atShare: '',
           acShare: '',
+          backupFullName: '',
+          backupContact: '',
         },
       ],
     }));
@@ -237,7 +287,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
       }
       if (!b.email.trim() && !b.phone.trim() && !b.zionAccountId.trim()) {
         nextErrors[`ben_${b.id}_contact`] =
-          'Укажите E-mail, телефон или аккаунт ZION.CITY для связи через ERIC';
+          'Укажите E-mail, телефон или аккаунт ZION.CITY для конфиденциальной связи через ЭРИК';
       }
       if (b.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(b.email.trim())) {
         nextErrors[`ben_${b.id}_email`] = 'Некорректный формат E-mail';
@@ -257,6 +307,11 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
         'Укажите распределяемую долю хотя бы для одного наследника';
     }
 
+    if (duplicateCheck.hasDuplicates) {
+      nextErrors.duplicates =
+        'Обнаружено дублирование аккаунта ZION.CITY, E-mail или телефона среди наследников';
+    }
+
     if (totals.atExceeds) {
       nextErrors.atLimit =
         form.distributionMode === 'percent'
@@ -273,18 +328,18 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
 
     if (!form.confirmActivationRule) {
       nextErrors.confirmActivationRule =
-        'Необходимо подтвердить ознакомление с условиями активации через ERIC и ADAM';
+        'Необходимо подтвердить ознакомление с правилом 180 дней, ролями ЭРИК/АДАМ и режимом ноды';
     }
 
     if (!form.signatureFullName.trim()) {
       nextErrors.signatureFullName = 'Введите полное ФИО для электронной подписи';
     }
     if (!form.signatureKey.trim()) {
-      nextErrors.signatureKey = 'Введите ключ / код ЭП или фразу подтверждения';
+      nextErrors.signatureKey = 'Введите код ЭП ZION.CITY или фразу подтверждения';
     }
     if (!form.confirmSmartContractAudit) {
       nextErrors.confirmSmartContractAudit =
-        'Подтвердите согласие с фиксацией версии распоряжения';
+        'Подтвердите согласие с фиксацией версии распоряжения в смарт-контракте и журнале аудита';
     }
 
     setErrors(nextErrors);
@@ -330,9 +385,9 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
   const sectionTabs: { id: SectionTab; label: string }[] = [
     { id: 'all', label: 'Весь документ' },
     { id: 'testator', label: '1. Завещатель' },
-    { id: 'assets', label: '2. Активы AT/AC' },
-    { id: 'beneficiaries', label: '3. Наследники' },
-    { id: 'eric', label: '4. Активация ИИ' },
+    { id: 'assets', label: '2. 5 категорий AT/AC' },
+    { id: 'beneficiaries', label: '3. Наследники и резерв' },
+    { id: 'eric', label: '4. Триггер 180 дней и ИИ' },
     { id: 'signature', label: '5. Подпись (ЭП)' },
   ];
 
@@ -348,18 +403,28 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
               <ScrollText className="w-4 h-4" />
             </div>
             <h1 className="text-[18px] sm:text-[20px] font-bold tracking-tight text-[#2A241E]">
-              ЦИФРОВОЕ НАСЛЕДИЕ
+              ЦИФРОВОЕ НАСЛЕДИЕ 2.0
             </h1>
           </div>
 
-          <button
-            type="button"
-            onClick={onCreateNewVersion}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-[#E5DFD3] text-[13px] font-semibold text-[#3A3229] hover:bg-[#FAF7F0] transition-colors whitespace-nowrap shrink-0"
-          >
-            <Edit3 className="w-4 h-4 text-[#D97706]" />
-            <span>Редактировать / новая версия</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenSimulator}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FEF7EA] border border-[#F2DAB0] text-[13px] font-semibold text-[#9A5B0B] hover:bg-[#FDEFD5] transition-colors whitespace-nowrap shrink-0"
+            >
+              <span>Открыть симулятор 2.0</span>
+              <ArrowUpRight className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onCreateNewVersion}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-[#E5DFD3] text-[13px] font-semibold text-[#3A3229] hover:bg-[#FAF7F0] transition-colors whitespace-nowrap shrink-0"
+            >
+              <Edit3 className="w-4 h-4 text-[#D97706]" />
+              <span>Редактировать / новая версия</span>
+            </button>
+          </div>
         </div>
 
         {/* Signed Confirmation Card */}
@@ -368,10 +433,10 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
             <div className="space-y-1">
               <div className="inline-flex items-center gap-2 text-emerald-700 text-xs font-semibold">
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Подписано · {signedReceipt.documentCode}</span>
+                <span>ACTIVE · Подписано · {signedReceipt.documentCode}</span>
               </div>
               <h2 className="text-[18px] font-bold text-[#2A241E]">
-                Распоряжение о цифровом наследии (Digital Legacy)
+                Распоряжение о цифровом наследии (Digital Legacy 2.0)
               </h2>
               <p className="text-xs text-[#786E62]">
                 Создано: {snap.createdDate} · Подписано: {signedReceipt.signedAt}
@@ -400,66 +465,80 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
 
             <div className="bg-[#FCFBF8] border border-[#ECE7DC] rounded-xl p-4 space-y-1.5">
               <p className="text-xs font-semibold text-[#8E7A5B]">
-                Синхронизированные активы (ЭРИК и АДАМ)
+                Контур активов и правил (версия 2.0)
               </p>
               <p className="text-xs text-[#3D352C] tabular-nums">
                 ALTYN TOKEN (AT):{' '}
                 <strong className="text-[#6D28D9]">
                   {formatNumberRu(signedReceipt.assetSnapshot.altynToken.total)} AT
-                </strong>
+                </strong>{' '}
+                (5 категорий)
               </p>
               <p className="text-xs text-[#3D352C] tabular-nums">
                 ALTYN COIN (AC):{' '}
                 <strong className="text-[#D97706]">
                   {formatNumberRu(signedReceipt.assetSnapshot.altynCoin.total)} AC
-                </strong>
+                </strong>{' '}
+                (5 категорий)
               </p>
               <p className="text-xs text-[#3D352C]">
-                Будущие начисления AC:{' '}
-                <strong>{snap.includeFutureAccruals ? 'Включены' : 'Только текущий остаток'}</strong>
-              </p>
-              <p className="text-xs text-[#3D352C]">
-                Обязательства (узлы/стейки):{' '}
+                Правило остатка:{' '}
                 <strong>
-                  {snap.preserveObligationsRule
-                    ? 'Не прерываются, автопродление отключается'
-                    : 'Стандартный учёт'}
+                  {snap.remainderRule ? REMAINDER_LABELS[snap.remainderRule] : 'По умолчанию: резерв до урегулирования'}
                 </strong>
+              </p>
+              <p className="text-xs text-[#3D352C]">
+                Триггер неактивности: <strong>180 дней → PRESENCE_CHECK</strong>
               </p>
             </div>
           </div>
 
           <div className="space-y-2.5">
             <h3 className="text-sm font-bold text-[#2A241E]">
-              Назначенные наследники ({snap.beneficiaries.length})
+              Назначенные наследники и резервные получатели ({snap.beneficiaries.length})
             </h3>
             <div className="overflow-x-auto border border-[#EAE5DA] rounded-xl">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[#FAF7F1] border-b border-[#EAE5DA] text-[#7A6F61]">
                     <th className="py-2.5 px-3 font-semibold">ФИО наследника</th>
-                    <th className="py-2.5 px-3 font-semibold">ID ZION.CITY</th>
-                    <th className="py-2.5 px-3 font-semibold">E-mail (ERIC)</th>
-                    <th className="py-2.5 px-3 font-semibold">Телефон (ERIC)</th>
-                    <th className="py-2.5 px-3 font-semibold">Роль</th>
-                    <th className="py-2.5 px-3 font-semibold text-right text-[#6D28D9]">
-                      AT
-                    </th>
-                    <th className="py-2.5 px-3 font-semibold text-right text-[#D97706]">
-                      AC
-                    </th>
+                    <th className="py-2.5 px-3 font-semibold">ID / Контакты (ЭРИК)</th>
+                    <th className="py-2.5 px-3 font-semibold">Резервный получатель</th>
+                    <th className="py-2.5 px-3 font-semibold text-right text-[#6D28D9]">AT</th>
+                    <th className="py-2.5 px-3 font-semibold text-right text-[#D97706]">AC</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F2EEE6]">
                   {snap.beneficiaries.map((b) => (
                     <tr key={b.id} className="bg-white">
-                      <td className="py-2.5 px-3 font-semibold text-[#2A241E]">{b.fullName}</td>
-                      <td className="py-2.5 px-3 text-[#5C5349] font-mono-tabular">
-                        {b.zionAccountId || 'Не зарегистрирован'}
+                      <td className="py-2.5 px-3 font-semibold text-[#2A241E]">
+                        {b.fullName}
+                        {b.roleNote ? (
+                          <span className="block text-[11px] font-normal text-[#786E62]">
+                            {b.roleNote}
+                          </span>
+                        ) : null}
                       </td>
-                      <td className="py-2.5 px-3 text-[#5C5349]">{b.email || '—'}</td>
-                      <td className="py-2.5 px-3 text-[#5C5349] tabular-nums">{b.phone || '—'}</td>
-                      <td className="py-2.5 px-3 text-[#786E62]">{b.roleNote || '—'}</td>
+                      <td className="py-2.5 px-3 text-[#5C5349]">
+                        <span className="font-mono-tabular block">
+                          {b.zionAccountId || 'Аккаунт не указан'}
+                        </span>
+                        <span className="text-[11px] text-[#786E62]">
+                          {[b.email, b.phone].filter(Boolean).join(' · ') || '—'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-[#5C5349]">
+                        {b.backupFullName ? (
+                          <>
+                            <span className="font-medium block">{b.backupFullName}</span>
+                            <span className="text-[11px] text-[#786E62]">
+                              {b.backupContact || 'Контакт не указан'}
+                            </span>
+                          </>
+                        ) : (
+                          'Не назначен'
+                        )}
+                      </td>
                       <td className="py-2.5 px-3 text-right font-mono-tabular font-semibold text-[#6D28D9]">
                         {b.atShare ? `${b.atShare}${unit || ' AT'}` : '0'}
                       </td>
@@ -477,13 +556,22 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
             <div className="text-xs text-[#5A5045]">
               Электронная подпись подтверждена: <strong>{snap.signatureFullName}</strong>
             </div>
-            <button
-              type="button"
-              onClick={onCreateNewVersion}
-              className="px-4 py-2 rounded-xl bg-gradient-to-b from-[#F59E0B] to-[#D97706] text-white text-xs font-semibold hover:brightness-105 transition-all whitespace-nowrap shrink-0"
-            >
-              Редактировать / создать версию v{snap.versionNumber + 1}.0
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onOpenSimulator}
+                className="px-4 py-2 rounded-xl bg-white border border-[#E2DCD0] text-[#3A3229] text-xs font-semibold hover:bg-[#FAF7F0] transition-colors whitespace-nowrap shrink-0"
+              >
+                Проверить в симуляторе 2.0
+              </button>
+              <button
+                type="button"
+                onClick={onCreateNewVersion}
+                className="px-4 py-2 rounded-xl bg-gradient-to-b from-[#F59E0B] to-[#D97706] text-white text-xs font-semibold hover:brightness-105 transition-all whitespace-nowrap shrink-0"
+              >
+                Создать новую версию v{snap.versionNumber + 1}.0
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -492,18 +580,18 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
 
   return (
     <form id="doc-header" onSubmit={handleSignSubmit} noValidate className="space-y-4">
-      {/* Top Title Row matching "МОЙ КОШЕЛЁК" + Action Buttons */}
+      {/* Top Title Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-lg bg-[#FEF3C7] border border-[#F3D78D] flex items-center justify-center text-[#B57619] shrink-0">
             <ScrollText className="w-4 h-4" />
           </div>
           <h1 className="text-[18px] sm:text-[20px] font-bold tracking-tight text-[#2A241E]">
-            ЦИФРОВОЕ НАСЛЕДИЕ
+            ЦИФРОВОЕ НАСЛЕДИЕ 2.0
           </h1>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onSaveDraft}
@@ -533,15 +621,15 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
         </div>
       )}
 
-      {/* BLOCK 0: Document Header & Auto-generated System Metadata */}
-      <div className="bg-white border border-[#EAE6DF] rounded-2xl p-5 shadow-[0_1px_4px_rgba(42,36,30,0.04)]">
+      {/* BLOCK 0: Document Header + Core Boundary Notice 2.0 */}
+      <div className="bg-white border border-[#EAE6DF] rounded-2xl p-5 shadow-[0_1px_4px_rgba(42,36,30,0.04)] space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#F1EDE4]">
           <div className="space-y-1 max-w-2xl">
             <h2 className="text-[17px] sm:text-[19px] font-bold text-[#2A241E] leading-snug">
-              Распоряжение о цифровом наследии (Digital Legacy)
+              Распоряжение о цифровом наследии (Digital Legacy 2.0)
             </h2>
             <p className="text-[13px] text-[#756B5F]">
-              Электронный документ волеизъявления участника экосистемы ZION.CITY
+              Внутреннее электронное распоряжение участника экосистемы ZION.CITY от 01.12.2026
             </p>
           </div>
 
@@ -552,7 +640,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
         </div>
 
         {/* System-populated Read-only Metadata */}
-        <div className="pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
           <div className="px-3.5 py-2.5 rounded-xl bg-[#FAF8F4] border border-[#EAE4D7]">
             <div className="flex items-center justify-between gap-2 mb-0.5">
               <span className="text-[11px] font-semibold text-[#857A6C]">
@@ -583,6 +671,30 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
               Наследников в списке: {form.beneficiaries.length}
             </p>
           </div>
+        </div>
+
+        {/* Calm Informational Banner: Принцип передачи активов 2.0 */}
+        <div className="bg-[#FAF7F0] border border-[#EAE2D2] rounded-xl p-4 space-y-2.5">
+          <div className="flex items-center gap-2 text-[13px] font-bold text-[#3A2F22]">
+            <Info className="w-4 h-4 text-[#D97706] shrink-0" />
+            <span>Принцип передачи активов 2.0</span>
+          </div>
+          <p className="text-[12.5px] text-[#453B30] leading-relaxed">
+            Виртуальные активы (<strong>ALTYN TOKEN</strong> и <strong>ALTYN COIN</strong>)
+            переводятся напрямую из портфеля владельца на собственные верифицированные портфели
+            наследников внутри экосистемы ZION.CITY.
+          </p>
+          <p className="text-[12px] text-[#5F5447] leading-relaxed">
+            <strong>В автоматическую передачу НЕ входят:</strong> пароль от аккаунта, приватные
+            ключи и seed-фразы (никогда не запрашиваются в форме), личные переписки, персональный
+            контекст ИИ ЭРИК (закрыт по умолчанию без отдельного явного согласия), административные
+            права, личные долги и обязательства, физическое оборудование ноды (ПК/ноутбук) и
+            внешние фиатные/банковские средства.
+          </p>
+          <p className="text-[11.5px] text-[#7D6E5C] pt-1 border-t border-[#EAE2D2]">
+            Правовая граница: данное внутреннее цифровое распоряжение действует в контуре
+            ZION.CITY, не заменяет нотариальное завещание и не регулирует внешние банковские счета.
+          </p>
         </div>
       </div>
 
@@ -616,16 +728,17 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
           <AlertTriangle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
           <div className="space-y-1">
             <p className="font-semibold">
-              Для подписания распоряжения заполните обязательные поля:
+              Для подписания распоряжения проверьте заполнение обязательных полей:
             </p>
             <p className="text-[#B91C1C]">
-              Проверьте данные завещателя (включая E-mail и телефон), контакты и доли наследников, подтверждения правил и блок электронной подписи.
+              Проверьте данные завещателя, контакты и доли наследников (без дублей), подтверждения
+              правил 2.0 и блок электронной подписи.
             </p>
           </div>
         </div>
       )}
 
-      {/* BLOCK 1: Данные завещателя (владельца аккаунта) */}
+      {/* BLOCK 1: Данные завещателя */}
       {showSection(
         'testator',
         'завещатель владелец фио аккаунт id email почта телефон напутствие комментарий'
@@ -634,17 +747,24 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
           id="section-testator"
           className="bg-white border border-[#EAE6DF] rounded-2xl p-5 shadow-[0_1px_4px_rgba(42,36,30,0.04)] space-y-4"
         >
-          <div className="flex items-center gap-2.5 pb-3 border-b border-[#F2EEE6]">
-            <div className="w-7 h-7 rounded-lg bg-[#FEF3C7] text-[#D97706] flex items-center justify-center shrink-0">
-              <UserCheck className="w-4 h-4" />
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#F2EEE6]">
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg bg-[#FEF3C7] text-[#D97706] flex items-center justify-center shrink-0">
+                <UserCheck className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-[15px] font-bold text-[#2A241E]">
+                  1. Данные завещателя (владельца аккаунта)
+                </h3>
+                <p className="text-[12px] text-[#7A7065]">
+                  Заполняется вручную владельцем цифровых активов ZION.CITY
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-[15px] font-bold text-[#2A241E]">
-                1. Данные завещателя (владельца аккаунта)
-              </h3>
-              <p className="text-[12px] text-[#7A7065]">
-                Заполняется вручную владельцем цифровых активов ZION.CITY
-              </p>
+
+            <div className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>Штатная ЭП ZION.CITY · без ключей и seed-фраз</span>
             </div>
           </div>
 
@@ -771,10 +891,10 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
         </section>
       )}
 
-      {/* BLOCK 2: Наследуемые активы и правила учёта (Synced from ERIC & ADAM) */}
+      {/* BLOCK 2: Портфель и 5 категорий активов (Анализ ЭРИК и АДАМ) */}
       {showSection(
         'assets',
-        'активы altyn token coin at ac эрик адам анализ дивиденды стейкинг узлы ноды проценты сумма'
+        'портфель категории активы altyn token coin at ac эрик адам свободные ноды стейкинг инвестпроекты ограниченные'
       ) && (
         <section
           id="section-assets"
@@ -787,30 +907,35 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
               </div>
               <div>
                 <h3 className="text-[15px] font-bold text-[#2A241E]">
-                  2. Наследуемые активы и правила учёта
+                  2. Портфель и категории активов (Анализ ЭРИК и АДАМ — 5 категорий)
                 </h3>
                 <p className="text-[12px] text-[#7A7065]">
-                  Автозаполнение из анализа ЭРИК и АДАМ · обновлено {assetAnalysis.syncedAt}
+                  Автосинхронизация портфеля ZION.CITY · обновлено {assetAnalysis.syncedAt}
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onRefreshEricAdam}
-              disabled={isSyncingAssets}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#E4DDD0] text-[12px] font-semibold text-[#4A4137] hover:bg-[#F3EFE6] transition-colors whitespace-nowrap shrink-0"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 text-[#D97706] ${isSyncingAssets ? 'animate-spin' : ''}`}
-              />
-              <span>Обновить данные ЭРИК / АДАМ</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-semibold text-[#5A5045] bg-[#FAF8F4] border border-[#E4DDD0] rounded-lg px-2.5 py-1">
+                Только виртуальные активы ZION.CITY (без фиата/банков)
+              </span>
+              <button
+                type="button"
+                onClick={onRefreshEricAdam}
+                disabled={isSyncingAssets}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FAF8F4] border border-[#E4DDD0] text-[12px] font-semibold text-[#4A4137] hover:bg-[#F3EFE6] transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-[#D97706] ${isSyncingAssets ? 'animate-spin' : ''}`}
+                />
+                <span>Обновить данные ЭРИК / АДАМ</span>
+              </button>
+            </div>
           </div>
 
-          {/* Read-Only Synced Asset Cards from ERIC & ADAM */}
+          {/* 5-Category Synced Asset Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* ALTYN TOKEN (AT) Synced Card */}
+            {/* ALTYN TOKEN (AT) 5-category Card */}
             <div className="bg-[#FAF8FF] border border-[#E6DDF9] rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
@@ -821,7 +946,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                     <p className="text-[13px] font-bold text-[#2E2246]">ALTYN TOKEN (AT)</p>
                     <p className="text-[11px] text-[#6E5C94] flex items-center gap-1">
                       <Sparkles className="w-3 h-3" />
-                      <span>Автозаполнение из анализа ЭРИК и АДАМ</span>
+                      <span>5 категорий учёта ЭРИК и АДАМ</span>
                     </p>
                   </div>
                 </div>
@@ -830,23 +955,64 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                 </span>
               </div>
 
-              <div className="bg-white/80 border border-[#EAE2FB] rounded-lg p-3 space-y-1.5 text-[12px]">
-                <div className="flex items-center justify-between text-[#5C4E7D]">
-                  <span>Свободный баланс</span>
-                  <span className="font-mono-tabular font-semibold text-[#2E2246]">
-                    {formatNumberRu(assetAnalysis.altynToken.freeBalance)} AT
+              <div className="bg-white/85 border border-[#EAE2FB] rounded-lg p-3 space-y-2 text-[12px]">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <span className="font-semibold text-[#2E2246]">1. Свободные активы</span>
+                    <span className="block text-[10.5px] text-[#6E5C94]">
+                      Первая автоматическая передача после подтверждения
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular font-semibold text-[#2E2246] shrink-0">
+                    {formatNumberRu(assetAnalysis.altynToken.freeAssets)} AT
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-[#5C4E7D]">
-                  <span>Стейкинг и узлы (vNODE)</span>
-                  <span className="font-mono-tabular font-semibold text-[#2E2246]">
-                    {formatNumberRu(assetAnalysis.altynToken.stakingAndNodes)} AT
+
+                <div className="flex items-start justify-between gap-2 pt-1.5 border-t border-[#F3EEFC]">
+                  <div>
+                    <span className="font-semibold text-[#2E2246]">2. Ноды</span>
+                    <span className="block text-[10.5px] text-[#6E5C94]">
+                      Режим «Наследственный режим / завершение» до высвобождения
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular font-semibold text-[#2E2246] shrink-0">
+                    {formatNumberRu(assetAnalysis.altynToken.nodes)} AT
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-[#5C4E7D]">
-                  <span>Активные инвестпроекты</span>
-                  <span className="font-mono-tabular font-semibold text-[#2E2246]">
-                    {formatNumberRu(assetAnalysis.altynToken.activeInvestments)} AT
+
+                <div className="flex items-start justify-between gap-2 pt-1.5 border-t border-[#F3EEFC]">
+                  <div>
+                    <span className="font-semibold text-[#2E2246]">3. Стейкинг</span>
+                    <span className="block text-[10.5px] text-[#6E5C94]">
+                      Автопродление отключено, срок дорабатывается до конца
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular font-semibold text-[#2E2246] shrink-0">
+                    {formatNumberRu(assetAnalysis.altynToken.staking)} AT
+                  </span>
+                </div>
+
+                <div className="flex items-start justify-between gap-2 pt-1.5 border-t border-[#F3EEFC]">
+                  <div>
+                    <span className="font-semibold text-[#2E2246]">4. Инвестпроекты</span>
+                    <span className="block text-[10.5px] text-[#6E5C94]">
+                      Учёт по факту возврата; замороженные остаются ожидаемыми
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular font-semibold text-[#2E2246] shrink-0">
+                    {formatNumberRu(assetAnalysis.altynToken.investProjects)} AT
+                  </span>
+                </div>
+
+                <div className="flex items-start justify-between gap-2 pt-1.5 border-t border-[#F3EEFC]">
+                  <div>
+                    <span className="font-semibold text-[#7C2D12]">5. Ограниченные активы</span>
+                    <span className="block text-[10.5px] text-[#8A6D62]">
+                      Спорные/замороженные · изолированы до снятия ограничения
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular font-semibold text-[#7C2D12] shrink-0">
+                    {formatNumberRu(assetAnalysis.altynToken.restrictedAssets)} AT
                   </span>
                 </div>
               </div>
@@ -865,13 +1031,13 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                   step="any"
                   value={form.atCustomCap}
                   onChange={(e) => updateField('atCustomCap', e.target.value)}
-                  placeholder="Пусто = учитывать весь объём по анализу ЭРИК и АДАМ"
+                  placeholder="Пусто = учитывать весь портфель по анализу ЭРИК и АДАМ"
                   className="w-full px-3 py-2 text-[12.5px] font-mono-tabular bg-white border border-[#DCD2F5] rounded-lg text-[#2A241E] placeholder-[#A59BBE] focus:outline-none focus:border-[#7C3AED]"
                 />
               </div>
             </div>
 
-            {/* ALTYN COIN (AC) Synced Card */}
+            {/* ALTYN COIN (AC) 5-category Card */}
             <div className="bg-[#FFFBF2] border border-[#F3E2BD] rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
@@ -882,7 +1048,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                     <p className="text-[13px] font-bold text-[#422D0D]">ALTYN COIN (AC)</p>
                     <p className="text-[11px] text-[#8D6B35] flex items-center gap-1">
                       <Sparkles className="w-3 h-3" />
-                      <span>Автозаполнение из анализа ЭРИК и АДАМ</span>
+                      <span>5 категорий учёта ЭРИК и АДАМ</span>
                     </p>
                   </div>
                 </div>
@@ -891,23 +1057,64 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                 </span>
               </div>
 
-              <div className="bg-white/85 border border-[#F3E5C8] rounded-lg p-3 space-y-1.5 text-[12px]">
-                <div className="flex items-center justify-between text-[#755829]">
-                  <span>Свободный баланс</span>
-                  <span className="font-mono-tabular font-semibold text-[#422D0D]">
-                    {formatNumberRu(assetAnalysis.altynCoin.freeBalance)} AC
+              <div className="bg-white/90 border border-[#F3E5C8] rounded-lg p-3 space-y-2 text-[12px]">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <span className="font-semibold text-[#422D0D]">1. Свободные активы</span>
+                    <span className="block text-[10.5px] text-[#8A6D43]">
+                      Первая автоматическая передача после подтверждения
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular font-semibold text-[#422D0D] shrink-0">
+                    {formatNumberRu(assetAnalysis.altynCoin.freeAssets)} AC
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-[#755829]">
-                  <span>Стейкинг и узлы (vNODE)</span>
-                  <span className="font-mono-tabular font-semibold text-[#422D0D]">
-                    {formatNumberRu(assetAnalysis.altynCoin.stakingAndNodes)} AC
+
+                <div className="flex items-start justify-between gap-2 pt-1.5 border-t border-[#FAF1DF]">
+                  <div>
+                    <span className="font-semibold text-[#422D0D]">2. Ноды</span>
+                    <span className="block text-[10.5px] text-[#8A6D43]">
+                      Начисления до точки завершения оплаченных процессов
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular font-semibold text-[#422D0D] shrink-0">
+                    {formatNumberRu(assetAnalysis.altynCoin.nodes)} AC
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-[#755829]">
-                  <span>Обязательства и ожидаемые дивиденды</span>
-                  <span className="font-mono-tabular font-semibold text-[#422D0D]">
-                    {formatNumberRu(assetAnalysis.altynCoin.expectedDividendsAndInvestments)} AC
+
+                <div className="flex items-start justify-between gap-2 pt-1.5 border-t border-[#FAF1DF]">
+                  <div>
+                    <span className="font-semibold text-[#422D0D]">3. Стейкинг</span>
+                    <span className="block text-[10.5px] text-[#8A6D43]">
+                      Автопродление отключено, начисления AC до окончания срока
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular font-semibold text-[#422D0D] shrink-0">
+                    {formatNumberRu(assetAnalysis.altynCoin.staking)} AC
+                  </span>
+                </div>
+
+                <div className="flex items-start justify-between gap-2 pt-1.5 border-t border-[#FAF1DF]">
+                  <div>
+                    <span className="font-semibold text-[#422D0D]">4. Инвестпроекты</span>
+                    <span className="block text-[10.5px] text-[#8A6D43]">
+                      Только по факту возврата; задержанные остаются в ожидании
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular font-semibold text-[#422D0D] shrink-0">
+                    {formatNumberRu(assetAnalysis.altynCoin.investProjects)} AC
+                  </span>
+                </div>
+
+                <div className="flex items-start justify-between gap-2 pt-1.5 border-t border-[#FAF1DF]">
+                  <div>
+                    <span className="font-semibold text-[#7C2D12]">5. Ограниченные активы</span>
+                    <span className="block text-[10.5px] text-[#8A6D62]">
+                      Спорные/замороженные · удерживаются до снятия ограничения
+                    </span>
+                  </div>
+                  <span className="font-mono-tabular font-semibold text-[#7C2D12] shrink-0">
+                    {formatNumberRu(assetAnalysis.altynCoin.restrictedAssets)} AC
                   </span>
                 </div>
               </div>
@@ -926,7 +1133,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                   step="any"
                   value={form.acCustomCap}
                   onChange={(e) => updateField('acCustomCap', e.target.value)}
-                  placeholder="Пусто = учитывать весь объём по анализу ЭРИК и АДАМ"
+                  placeholder="Пусто = учитывать весь портфель по анализу ЭРИК и АДАМ"
                   className="w-full px-3 py-2 text-[12.5px] font-mono-tabular bg-white border border-[#F0D9A7] rounded-lg text-[#2A241E] placeholder-[#B49F78] focus:outline-none focus:border-[#EA8C1E]"
                 />
               </div>
@@ -974,8 +1181,9 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                 className="mt-0.5 w-4 h-4 rounded border-[#CFC6B8] text-[#EA8C1E] focus:ring-[#EA8C1E] shrink-0"
               />
               <span className="text-[13px] text-[#352E26] leading-relaxed">
-                <strong>Охватывать будущие поступления и начисления (дивиденды в ALTYN COIN)</strong>{' '}
-                помимо текущего остатка, зафиксированного на момент активации распоряжения.
+                <strong>Охватывать будущие поступления, начисления, дивиденды и возвраты</strong>{' '}
+                (включая начисления в ALTYN COIN по мере высвобождения активов) помимо текущего
+                свободного остатка.
               </span>
             </label>
 
@@ -987,21 +1195,20 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                 className="mt-0.5 w-4 h-4 rounded border-[#CFC6B8] text-[#EA8C1E] focus:ring-[#EA8C1E] shrink-0"
               />
               <span className="text-[13px] text-[#352E26] leading-relaxed">
-                <strong>Правило сохранения обязательств:</strong> действующие стейкинги, узлы и
-                инвестпроекты не прерываются досрочно; после запуска наследства отключается
-                автопродление в «Мои узлы» и «Мои стейки»; распределение выполняется поэтапно по
-                мере высвобождения активов, а дивиденды продолжают начисляться в ALTYN COIN с
-                блокировкой вывода до завершения проектов.
+                <strong>Правило сохранения обязательств:</strong> действующие ноды, стейкинг и
+                инвестпроекты не прерываются досрочно; после подтверждения события отключается
+                автопродление в «Мои узлы» и «Мои стейки», а распределение идёт поэтапно по мере
+                реального возврата и высвобождения средств.
               </span>
             </label>
           </div>
         </section>
       )}
 
-      {/* BLOCK 3: Наследники и распределение долей */}
+      {/* BLOCK 3: Наследники, резервные получатели и правила долей */}
       {showSection(
         'beneficiaries',
-        'наследники распределение доли kyc отказ перераспределение eric email телефон контакт'
+        'наследники резервный получатель распределение доли остаток kyc отказ смерть дубликат eric email телефон'
       ) && (
         <section
           id="section-beneficiaries"
@@ -1014,10 +1221,10 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
               </div>
               <div>
                 <h3 className="text-[15px] font-bold text-[#2A241E]">
-                  3. Наследники и распределение долей
+                  3. Наследники, резервные получатели и правила долей
                 </h3>
                 <p className="text-[12px] text-[#7A7065]">
-                  Укажите ФИО, контакты для связи через ЭРИК (E-mail и телефон) и доли в AT / AC
+                  Все поля заполняются вручную · поддерживается назначение резервного получателя
                 </p>
               </div>
             </div>
@@ -1035,7 +1242,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
           {/* Live Validation Bar */}
           <div
             className={`rounded-xl p-3.5 border flex flex-wrap items-center justify-between gap-3 ${
-              totals.atExceeds || totals.acExceeds
+              totals.atExceeds || totals.acExceeds || duplicateCheck.hasDuplicates
                 ? 'bg-[#FEF2F2] border-[#FECACA]'
                 : 'bg-[#FAF8F4] border-[#EAE4D7]'
             }`}
@@ -1056,11 +1263,6 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                     (остаток {Number((100 - totals.atTotal).toFixed(2))}%)
                   </span>
                 )}
-                {form.distributionMode === 'fixed' && (
-                  <span className="ml-1.5 text-[11.5px] text-[#8A7E6E] tabular-nums">
-                    из {formatNumberRu(totals.effectiveAtLimit)} AT
-                  </span>
-                )}
               </div>
 
               <div>
@@ -1078,21 +1280,18 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                     (остаток {Number((100 - totals.acTotal).toFixed(2))}%)
                   </span>
                 )}
-                {form.distributionMode === 'fixed' && (
-                  <span className="ml-1.5 text-[11.5px] text-[#8A7E6E] tabular-nums">
-                    из {formatNumberRu(totals.effectiveAcLimit)} AC
-                  </span>
-                )}
               </div>
             </div>
 
-            {(totals.atExceeds || totals.acExceeds) && (
+            {(totals.atExceeds || totals.acExceeds || duplicateCheck.hasDuplicates) && (
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#DC2626]">
                 <AlertTriangle className="w-3.5 h-3.5" />
                 <span>
-                  {form.distributionMode === 'percent'
-                    ? 'Сумма превышает 100%'
-                    : 'Сумма превышает доступный объём'}
+                  {duplicateCheck.hasDuplicates
+                    ? 'Обнаружено дублирование контакта или ID наследника'
+                    : form.distributionMode === 'percent'
+                      ? 'Сумма долей превышает 100%'
+                      : 'Сумма превышает доступный объём'}
                 </span>
               </span>
             )}
@@ -1101,6 +1300,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
           {errors.beneficiaries && (
             <p className="text-xs text-[#DC2626]">{errors.beneficiaries}</p>
           )}
+          {errors.duplicates && <p className="text-xs text-[#DC2626]">{errors.duplicates}</p>}
           {errors.atLimit && <p className="text-xs text-[#DC2626]">{errors.atLimit}</p>}
           {errors.acLimit && <p className="text-xs text-[#DC2626]">{errors.acLimit}</p>}
 
@@ -1111,11 +1311,14 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
               const contactErr = errors[`ben_${ben.id}_contact`];
               const emailErr = errors[`ben_${ben.id}_email`];
               const shareErr = errors[`ben_${ben.id}_shares`];
+              const isDup = duplicateCheck.duplicateIds.has(ben.id);
 
               return (
                 <div
                   key={ben.id}
-                  className="bg-[#FCFBF8] border border-[#E7E1D5] rounded-xl p-4 space-y-3.5"
+                  className={`bg-[#FCFBF8] border rounded-xl p-4 space-y-3.5 ${
+                    isDup ? 'border-[#FCA5A5]' : 'border-[#E7E1D5]'
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#EFEBE1]">
                     <span className="text-[13px] font-bold text-[#3A3229] tabular-nums">
@@ -1164,7 +1367,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                         htmlFor={`ben-zion-${ben.id}`}
                         className="block text-[12px] font-semibold text-[#4A4137] mb-1"
                       >
-                        Аккаунт / ID в ZION.CITY (если уже зарегистрирован)
+                        Аккаунт / ID в ZION.CITY (опционально)
                       </label>
                       <input
                         id={`ben-zion-${ben.id}`}
@@ -1210,7 +1413,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                         htmlFor={`ben-phone-${ben.id}`}
                         className="block text-[12px] font-semibold text-[#4A4137] mb-1"
                       >
-                        Контактный номер телефона наследника для ЭРИК
+                        Номер телефона наследника для ЭРИК
                       </label>
                       <div className="relative">
                         <Phone className="w-3.5 h-3.5 text-[#9A8F80] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1307,38 +1510,120 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                         className="w-full px-3 py-2 text-[13px] font-mono-tabular bg-white border border-[#F0D9A7] rounded-lg text-[#2A241E] placeholder-[#B49F78] focus:outline-none focus:border-[#EA8C1E] transition-colors"
                       />
                     </div>
+
+                    {/* Backup Beneficiary (Резервный получатель) */}
+                    <div className="md:col-span-2 pt-2.5 mt-0.5 border-t border-[#EFEBE1] space-y-2.5">
+                      <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#5C5246]">
+                        <UserPlus className="w-3.5 h-3.5 text-[#D97706]" />
+                        <span>
+                          Резервный получатель (опционально — при отказе или смерти основного наследника раньше владельца)
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <input
+                          id={`ben-backup-name-${ben.id}`}
+                          type="text"
+                          value={ben.backupFullName}
+                          onChange={(e) =>
+                            updateBeneficiary(ben.id, 'backupFullName', e.target.value)
+                          }
+                          placeholder="ФИО резервного получателя"
+                          className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E2DCD0] rounded-lg text-[#2A241E] placeholder-[#A59A8C] focus:outline-none focus:border-[#EA8C1E] transition-colors"
+                        />
+                        <input
+                          id={`ben-backup-contact-${ben.id}`}
+                          type="text"
+                          value={ben.backupContact}
+                          onChange={(e) =>
+                            updateBeneficiary(ben.id, 'backupContact', e.target.value)
+                          }
+                          placeholder="ID ZION.CITY или E-mail / телефон резервного получателя"
+                          className="w-full px-3 py-2 text-[12.5px] bg-white border border-[#E2DCD0] rounded-lg text-[#2A241E] placeholder-[#A59A8C] focus:outline-none focus:border-[#EA8C1E] transition-colors"
+                        />
+                      </div>
+                    </div>
                   </div>
 
                   {shareErr && <p className="text-xs text-[#DC2626]">{shareErr}</p>}
+                  {isDup && (
+                    <p className="text-xs text-[#DC2626]">
+                      Указанный ID ZION.CITY, E-mail или телефон уже используется у другого наследника.
+                    </p>
+                  )}
                 </div>
               );
             })}
           </div>
 
-          {/* Rules summary for payouts, KYC hold & redistribution */}
-          <label className="flex items-start gap-3 p-3.5 rounded-xl bg-[#FAF8F4] border border-[#EAE5DA] hover:border-[#D9CFC0] cursor-pointer transition-colors">
-            <input
-              type="checkbox"
-              checked={form.confirmRedistributionRule}
-              onChange={(e) => updateField('confirmRedistributionRule', e.target.checked)}
-              className="mt-0.5 w-4 h-4 rounded border-[#CFC6B8] text-[#EA8C1E] focus:ring-[#EA8C1E] shrink-0"
-            />
-            <span className="text-[12.5px] text-[#3D352C] leading-relaxed">
-              <strong>Правила выплат, KYC и перераспределения:</strong> выплаты каждому
-              наследнику производятся независимо. При неполной регистрации или непрохождении KYC
-              доля удерживается на срок до <span className="tabular-nums font-semibold">180</span>{' '}
-              дней с момента блокировки аккаунта владельца. При отказе наследника, его смерти
-              ранее владельца или непрохождении KYC в течение 180 дней доля перераспределяется
-              пропорционально остальным наследникам.
-            </span>
-          </label>
+          {/* Remainder Rule Selector */}
+          <div className="bg-[#FAF8F4] border border-[#EAE4D7] rounded-xl p-4 space-y-2">
+            <label
+              htmlFor="remainder-rule"
+              className="block text-[12.5px] font-bold text-[#3A3229]"
+            >
+              Правило для нераспределённого остатка (если сумма долей меньше 100%)
+            </label>
+            <select
+              id="remainder-rule"
+              value={form.remainderRule}
+              onChange={(e) => updateField('remainderRule', e.target.value as RemainderRule)}
+              className="w-full px-3.5 py-2.5 text-[13px] bg-white border border-[#E2DCD0] rounded-xl text-[#2A241E] focus:outline-none focus:border-[#EA8C1E] transition-colors"
+            >
+              <option value="">Выберите правило для нераспределённого остатка...</option>
+              <option value="proportional_heirs">
+                Распределить пропорционально между назначенными наследниками
+              </option>
+              <option value="reserve_regulatory">
+                Удерживать на изолированном контуре до правового урегулирования
+              </option>
+              <option value="charity_goodwill">
+                Направить в фонд «Добрая Воля» ZION.CITY
+              </option>
+            </select>
+          </div>
+
+          {/* Version 2.0 Exception Rules */}
+          <div className="bg-[#FAF8F4] border border-[#EAE5DA] rounded-xl p-4 space-y-2.5 text-[12.5px] text-[#3D352C] leading-relaxed">
+            <p className="font-bold text-[#2A241E]">
+              Правила исключений (Digital Legacy 2.0):
+            </p>
+            <ul className="space-y-1.5 list-disc pl-4">
+              <li>
+                <strong>Нет KYC / не зарегистрирован в ZION.CITY:</strong> доля наследника
+                резервируется на отдельном изолированном контуре учёта, пока ЭРИК продолжает
+                направлять уведомления. Прохождение <span className="tabular-nums">180</span> дней{' '}
+                <strong>НЕ</strong> лишает наследника доли и <strong>НЕ</strong> перераспределяет её
+                автоматически — она остаётся в безопасном резерве до урегулирования.
+              </li>
+              <li>
+                <strong>Явный отказ или смерть основного наследника раньше владельца:</strong> доля
+                переходит указанному <strong>Резервному получателю</strong>; если резервный
+                получатель не назначен — доля удерживается до нормативного/правового
+                урегулирования (без несанкционированного автоматического перераспределения).
+              </li>
+            </ul>
+
+            <label className="flex items-start gap-2.5 pt-2 border-t border-[#E8E2D6] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.confirmExceptionsRule20}
+                onChange={(e) => updateField('confirmExceptionsRule20', e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-[#CFC6B8] text-[#EA8C1E] focus:ring-[#EA8C1E] shrink-0"
+              />
+              <span className="text-[12.5px] text-[#352E26]">
+                Подтверждаю ознакомление с правилами резервирования при отсутствии KYC и перехода
+                доли к резервному получателю.
+              </span>
+            </label>
+          </div>
         </section>
       )}
 
-      {/* BLOCK 4: Условия активации и роль ИИ (ERIC & ADAM) */}
+      {/* BLOCK 4: Триггер 180 дней, роли ЭРИК / АДАМ и режим ноды */}
       {showSection(
         'eric',
-        'активация 180 дней eric adam эрик адаптация ии проверка смерть блокировка контакт'
+        'триггер 180 дней presence_check waiting_evidence verified_event eric adam нода наследственный режим'
       ) && (
         <section
           id="section-eric"
@@ -1350,38 +1635,53 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
             </div>
             <div>
               <h3 className="text-[15px] font-bold text-[#2A241E]">
-                4. Условия активации и роль ИИ (ERIC & ADAM)
+                4. Триггер 180 дней, роли ЭРИК / АДАМ и режим ноды
               </h3>
               <p className="text-[12px] text-[#7A7065]">
-                Многоступенчатая верификация события и защита активов от ложного срабатывания
+                180 дней без входа запускают только проверку присутствия (PRESENCE_CHECK), не доказывая смерть
               </p>
             </div>
           </div>
 
+          <div className="bg-[#FFFBF2] border border-[#F3E2BD] rounded-xl p-3.5 text-[12.5px] text-[#4A3718] leading-relaxed">
+            <strong>Важно:</strong> <span className="tabular-nums">180</span> календарных дней
+            подряд без подтверждённого входа владельца по логину и паролю запускают{' '}
+            <strong>только «Проверку присутствия» (PRESENCE_CHECK)</strong> — это не доказывает
+            смерть, не переводит активы и ещё не отключает автопродление нод и стейкинга.
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="bg-[#FAF8F4] border border-[#EAE4D7] rounded-xl p-3.5">
-              <p className="text-[11px] font-semibold text-[#8A7E6E] mb-1">Триггер проверки</p>
-              <p className="text-[15px] font-bold text-[#2A241E] tabular-nums">
-                180 календарных дней
+            <div className="bg-[#FAF8F4] border border-[#EAE4D7] rounded-xl p-3.5 space-y-1">
+              <p className="text-[11px] font-mono-tabular font-bold text-emerald-700">
+                Ветка 1 · ACTIVE
               </p>
-              <p className="text-[11.5px] text-[#6B6155] mt-1">
-                Без входа владельца по логину и паролю (независимо от работы ноды)
-              </p>
-            </div>
-
-            <div className="bg-[#FAF8F4] border border-[#EAE4D7] rounded-xl p-3.5">
-              <p className="text-[11px] font-semibold text-[#8A7E6E] mb-1">ИИ-агент ERIC</p>
-              <p className="text-[13px] font-bold text-[#2A241E]">Конфиденциальный опрос</p>
-              <p className="text-[11.5px] text-[#6B6155] mt-1">
-                Опрашивает указанных лиц без раскрытия деталей завещания
+              <p className="text-[13px] font-bold text-[#2A241E]">Владелец вернулся</p>
+              <p className="text-[11.5px] text-[#6B6155] leading-relaxed">
+                После успешной авторизации проверка присутствия прекращается, ограничения
+                снимаются, восстанавливается штатный режим.
               </p>
             </div>
 
-            <div className="bg-[#FAF8F4] border border-[#EAE4D7] rounded-xl p-3.5">
-              <p className="text-[11px] font-semibold text-[#8A7E6E] mb-1">ИИ-агент ADAM</p>
-              <p className="text-[13px] font-bold text-[#2A241E]">Проверка документов</p>
-              <p className="text-[11.5px] text-[#6B6155] mt-1">
-                Без подтверждения смерти аккаунт блокируется с сохранением начисления AC без выплат
+            <div className="bg-[#FAF8F4] border border-[#EAE4D7] rounded-xl p-3.5 space-y-1">
+              <p className="text-[11px] font-mono-tabular font-bold text-[#B57619]">
+                Ветка 2 · WAITING_EVIDENCE
+              </p>
+              <p className="text-[13px] font-bold text-[#2A241E]">Ответ контактов ЭРИК</p>
+              <p className="text-[11.5px] text-[#6B6155] leading-relaxed">
+                ЭРИК опрашивает указанных лиц без раскрытия деталей воли. Переводы строго запрещены
+                до проверки официальных документов о смерти.
+              </p>
+            </div>
+
+            <div className="bg-[#FAF8F4] border border-[#EAE4D7] rounded-xl p-3.5 space-y-1">
+              <p className="text-[11px] font-mono-tabular font-bold text-[#6D28D9]">
+                Ветка 3 · VERIFIED_EVENT
+              </p>
+              <p className="text-[13px] font-bold text-[#2A241E]">Снимок АДАМ и режим нод</p>
+              <p className="text-[11.5px] text-[#6B6155] leading-relaxed">
+                После проверки документов АДАМ делает снимок портфеля, отключает автопродление в
+                «Мои узлы» и «Мои стейки», ноды переходят в «Наследственный режим / завершение» (без
+                передачи физического ПК/ноутбука), а ЭРИК уведомляет наследников о KYC.
               </p>
             </div>
           </div>
@@ -1398,7 +1698,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
               rows={2}
               value={form.ericExtraContactNote}
               onChange={(e) => updateField('ericExtraContactNote', e.target.value)}
-              placeholder="Укажите резервный контакт доверенного лица или особые инструкции для ERIC..."
+              placeholder="Укажите резервный контакт доверенного лица или особые инструкции для ЭРИК..."
               className="w-full px-3.5 py-2.5 text-[13px] bg-[#FAF8F4] border border-[#E5DFD3] rounded-xl text-[#2A241E] placeholder-[#A59A8C] focus:outline-none focus:bg-white focus:border-[#EA8C1E] transition-colors resize-y"
             />
           </div>
@@ -1418,12 +1718,12 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                 className="mt-0.5 w-4 h-4 rounded border-[#CFC6B8] text-[#EA8C1E] focus:ring-[#EA8C1E] shrink-0"
               />
               <span className="text-[12.5px] text-[#352E26] leading-relaxed">
-                <strong>Подтверждаю понимание протокола активации:</strong> ERIC связывается с
-                указанными лицами без раскрытия деталей завещания; при отсутствии подтверждения
-                смерти (например, длительный отъезд без интернета) аккаунт блокируется с
-                сохранением обязательств и начисления дивидендов в ALTYN COIN без выплат;
-                наследование запускается только после проверки документов о смерти внутренними
-                ИИ-агентами. <span className="text-[#DC2626]">*</span>
+                <strong>Подтверждаю понимание протокола 2.0:</strong> 180 дней без входа вызывают
+                только PRESENCE_CHECK; при отсутствии подтверждения смерти (например, отъезд без
+                связи) выплаты невозможны, а при возврате владельца режим снимается; при
+                VERIFIED_EVENT АДАМ отключает автопродление и завершает только процессы, запущенные
+                до точки отсечения, без передачи физического оборудования ноды.{' '}
+                <span className="text-[#DC2626]">*</span>
               </span>
             </label>
             {errors.confirmActivationRule && (
@@ -1451,7 +1751,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                 5. Электронная подпись и фиксация
               </h3>
               <p className="text-[12px] text-[#7A7065]">
-                Запись текущей версии распоряжения в смарт-контракт и журнал аудита ZION.CITY
+                Запись версии распоряжения Digital Legacy 2.0 в смарт-контракт и журнал аудита ZION.CITY
               </p>
             </div>
           </div>
@@ -1486,7 +1786,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                 htmlFor="sign-key"
                 className="block text-[12.5px] font-semibold text-[#4A4137] mb-1.5"
               >
-                Ключ / код электронной подписи или фраза подтверждения{' '}
+                Код ЭП ZION.CITY или фраза подтверждения{' '}
                 <span className="text-[#DC2626]">*</span>
               </label>
               <div className="relative">
@@ -1496,7 +1796,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                   type={showSignKey ? 'text' : 'password'}
                   value={form.signatureKey}
                   onChange={(e) => updateField('signatureKey', e.target.value)}
-                  placeholder="Введите ключ ЭП или контрольную фразу"
+                  placeholder="Код ЭП аккаунта (не приватный ключ/seed)"
                   className={`w-full pl-9 pr-10 py-2.5 text-[13.5px] bg-[#FAF8F4] border rounded-xl text-[#2A241E] placeholder-[#A59A8C] focus:outline-none focus:bg-white transition-colors ${
                     errors.signatureKey
                       ? 'border-[#DC2626]'
@@ -1506,7 +1806,7 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowSignKey((v) => !v)}
-                  aria-label={showSignKey ? 'Скрыть ключ' : 'Показать ключ'}
+                  aria-label={showSignKey ? 'Скрыть код' : 'Показать код'}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#857A6C] hover:text-[#2A241E]"
                 >
                   {showSignKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -1533,8 +1833,8 @@ export const DigitalLegacyForm: React.FC<DigitalLegacyFormProps> = ({
                 className="mt-0.5 w-4 h-4 rounded border-[#CFC6B8] text-[#EA8C1E] focus:ring-[#EA8C1E] shrink-0"
               />
               <span className="text-[12.5px] text-[#352E26] leading-relaxed">
-                Согласен с условиями распоряжения о цифровом наследии и записью версии документа в
-                смарт-контракт и журнал аудита экосистемы ZION.CITY.{' '}
+                Согласен с условиями распоряжения Digital Legacy 2.0 и записью текущей версии
+                документа в смарт-контракт и журнал аудита экосистемы ZION.CITY.{' '}
                 <span className="text-[#DC2626]">*</span>
               </span>
             </label>
